@@ -103,8 +103,10 @@ def http_post_json(url, body, headers, timeout=20):
         data = json.loads(raw)
     except ValueError:
         return _error(-1, "HTTP %s 非 JSON 响应: %s" % (status, raw[:200]), status)
-    if isinstance(data, dict):
-        data.setdefault("http_status", status)
+    if not isinstance(data, dict):
+        # 数组/字符串等非对象响应: 调用方都按 dict 取字段, 这里提前挡住
+        return _error(-1, "HTTP %s 非预期响应: %s" % (status, raw[:200]), status)
+    data.setdefault("http_status", status)
     return data
 
 
@@ -112,7 +114,9 @@ def load_credentials():
     if not CRED_FILE.exists():
         sys.exit(
             "[错误] 找不到 credentials.json。\n"
-            "请先完全退出 ima 客户端, 再运行: python extract_credentials.py"
+            "  · 本地: 完全退出 ima 客户端后运行 python extract_credentials.py, "
+            "或 python ima_recover.py 扫码授权;\n"
+            "  · GitHub Actions: 运行「ima 授权维护」工作流完成授权。"
         )
     with open(CRED_FILE, "r", encoding="utf-8") as fp:
         cred = json.load(fp)
@@ -240,7 +244,7 @@ def main():
 
     result = {
         "time": now,
-        "today_status": today.get("status"),
+        "today_status_before": today.get("status"),
         "dry_run": args.dry_run,
         "checkin_performed": False,
         "checkin_result": None,
@@ -261,7 +265,7 @@ def main():
             result["checkin_result"] = resp
             if resp.get("code") == 0:
                 got = reward_of(resp)
-                messages.append(("签到成功, 获得 %s算力" % got) if got else "签到成功")
+                messages.append(("签到成功, 获得 %s算力" % got) if got is not None else "签到成功")
             else:
                 messages.append(
                     "签到返回 code=%s msg=%s" % (resp.get("code"), resp.get("msg"))
@@ -301,7 +305,7 @@ def main():
                 got = reward_of(resp)
                 result["weekly_bonus_claimed"] = True
                 result["weekly_bonus_reward"] = got
-                messages.append("满签奖励已领取%s" % (" +%s算力" % got if got else ""))
+                messages.append("满签奖励已领取%s" % (" +%s算力" % got if got is not None else ""))
                 info = refetch_info(info, cookie, token)  # 刷新最终总数
             elif code in CODE_NOT_FULL_WEEK:
                 # 周日但本周没签满, 属于正常情况
@@ -326,6 +330,13 @@ def main():
     points = info.get("total_reward_points")
     result["checkin_days"] = days if days is not None else result["checkin_days"]
     result["total_reward_points"] = points if points is not None else result["total_reward_points"]
+
+    # 今日状态取动作后的快照; 补拉失败但签到确实成功时按"已领取"记, 不写回签到前的旧值。
+    daily_ok = result["checkin_performed"] and (result["checkin_result"] or {}).get("code") == CODE_OK
+    latest_today = find_item(info, "今日")
+    result["today_status"] = STATUS_CLAIMED if daily_ok else (
+        latest_today.get("status") if latest_today else result["today_status_before"]
+    )
     result["message"] = " | ".join(messages) if messages else "无可执行动作"
 
     if args.as_json:

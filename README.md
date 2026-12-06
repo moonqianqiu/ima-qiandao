@@ -82,6 +82,7 @@ python ima_recover.py --test-mail --to you@example.com
 | `ima_recover.py` | 扫码授权脚本（被 recover 工作流调用，也可本地运行） |
 | `extract_credentials.py` | 从 ima 客户端提取凭证（备选，Windows 专用） |
 | `test_bonus.py` | 满签奖励回归测试（mock 网络层，纯本地运行） |
+| `test_checkin.py` | 响应解析 / 今日状态 / Cookie 解密的回归测试 |
 
 ## 常见问题
 

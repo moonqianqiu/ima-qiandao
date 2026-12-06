@@ -202,7 +202,7 @@ def _smtp_config():
     try:
         port = int(port_raw)
     except ValueError:
-        raise MailError("IMA_SMTP_PORT 不是合法端口：%r" % port_raw)
+        raise MailError("IMA_SMTP_PORT 不是合法端口：%r" % port_raw) from None
     return host, port, user, password
 
 
@@ -223,18 +223,20 @@ def _deliver(msg, host, port, user, password):
             "SMTP 认证失败（%s %s）：发件账号 %s 与服务器 %s 不匹配，或授权码/密码错误。"
             "确认用法：QQ 邮箱 → IMA_SMTP_HOST=smtp.qq.com；网易企业邮箱 → IMA_SMTP_HOST=smtphz.qiye.163.com "
             "并发件账号必须是该企业邮箱地址" % (exc.smtp_code, detail.strip(), user, host)
-        )
+        ) from None
     except socket.gaierror:
-        raise MailError("无法解析 SMTP 服务器 %s，请检查 IMA_SMTP_HOST 拼写" % host)
+        raise MailError("无法解析 SMTP 服务器 %s，请检查 IMA_SMTP_HOST 拼写" % host) from None
     except (smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused) as exc:
-        raise MailError("发件人或收件人被服务器拒绝：%s（发件账号必须属于该 SMTP 服务器域名）" % exc)
+        raise MailError(
+            "发件人或收件人被服务器拒绝：%s（发件账号必须属于该 SMTP 服务器域名）" % exc
+        ) from None
     except (OSError, smtplib.SMTPException) as exc:
         raise MailError(
             "连接 %s:%s 发送邮件失败：%s\n"
             "        排查顺序：① 端口（465 SSL / 587 STARTTLS）；② 发件账号必须属于该 SMTP 服务器"
             "（QQ 邮箱配 smtp.qq.com，配 163 服务器会被断开）；③ 主机名是否可解析"
             % (host, port, exc)
-        )
+        ) from None
     finally:
         if smtp is not None:
             try:

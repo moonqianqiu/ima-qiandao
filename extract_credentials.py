@@ -37,6 +37,26 @@ WANTED = ("IMA-UID", "UID-TYPE", "IMA-GUID", "IMA-TOKEN", "IMA-REFRESH-TOKEN")
 OUT_FILE = Path(__file__).resolve().with_name("credentials.json")
 
 
+def _looks_binary(chunk):
+    """32 字节的前缀是二进制哈希, 可见 ASCII 才可能是凭证本身。"""
+    return any(c < 0x20 or c > 0x7E for c in chunk)
+
+
+def decode_cookie_value(plain):
+    """解析 v10 明文。
+
+    Chromium 130+ 会在明文头部附加 32 字节 SHA256(host_key) 前缀, 更早的版本没有。
+    凭证本身都是可见 ASCII, 前缀是随机二进制, 据此判断是否需要剥离; 判断不出来时
+    两种都试一遍, 取能干净解码 UTF-8 的那个。
+    """
+    has_prefix = len(plain) > 32 and _looks_binary(plain[:32])
+    body = plain[32:] if has_prefix else plain
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("utf-8", "replace")
+
+
 def dpapi_decrypt(data):
     class DATA_BLOB(ctypes.Structure):
         _fields_ = [("cbData", ctypes.wintypes.DWORD),
@@ -96,13 +116,7 @@ def read_cookies(db_path, aes_key):
             prefix = enc[:3]
             if prefix in (b"v10", b"v11"):
                 plain = AESGCM(aes_key).decrypt(enc[3:15], enc[15:], None)
-                # 新版 Chromium 在值前附加 32 字节完整性前缀, 需剥离
-                value = plain[32:] if len(plain) > 32 else plain
-                try:
-                    value = value.decode("utf-8")
-                except UnicodeDecodeError:
-                    value = plain.decode("utf-8", "replace")
-                result[name] = value
+                result[name] = decode_cookie_value(plain)
             elif prefix == b"v20":
                 sys.exit(
                     "[错误] Cookie 使用了 v20(应用绑定)加密, 本脚本暂不支持。\n"
