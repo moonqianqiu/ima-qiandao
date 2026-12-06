@@ -41,8 +41,8 @@ CHECKIN_TYPE_WEEKLY_BONUS = 2
 # 服务端状态枚举(来自页面 JS): 1=已过期 2=已领取 3=可领取 4=未解锁
 STATUS_CLAIMED = 2
 STATUS_AVAILABLE = 3
-STATUS_LOCKED = 4
-STATUS_TEXT = {0: "未知", 1: "已过期", 2: "已领取", 3: "可领取", 4: "未解锁"}
+# 展示用短标签; 0 是接口没给出状态时的兜底
+STATUS_TEXT = {0: "未知", 1: "已过期", 2: "已领", 3: "可领", 4: "未解锁"}
 
 BONUS_TITLE = "满签奖励"
 # 满签奖励在周日结算发放: 一周签到从周一开始, 第 7 天正好是周日
@@ -75,6 +75,11 @@ def bkn(token):
     return _to_int32(result) & 0x7FFFFFFF
 
 
+def _error(code, msg, status=None):
+    """统一的失败结构: 调用方只看 .get("code"), 不必区分异常类型。"""
+    return {"code": code, "msg": msg, "http_status": status}
+
+
 def http_post_json(url, body, headers, timeout=20):
     payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
@@ -88,29 +93,16 @@ def http_post_json(url, body, headers, timeout=20):
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # DNS 解析失败 / 连接超时 / 中途断连: 属于网络抖动, 不是凭证问题。
         # 也必须转成可接住的结构, 否则一次抖动就是一整段 traceback。
-        reason = getattr(exc, "reason", exc)
-        return {
-            "code": CODE_NET_ERROR,
-            "msg": "网络请求失败: %s" % reason,
-            "http_status": None,
-        }
+        return _error(CODE_NET_ERROR, "网络请求失败: %s" % getattr(exc, "reason", exc))
 
     # 服务端被连续拒绝后会返回 403 + 空 body, 这里统一转成可接住的结构,
     # 不再抛异常——否则一次"试领失败"就能把整个签到任务打断。
     if not raw.strip():
-        return {
-            "code": -1,
-            "msg": "HTTP %s 空响应(可能被限流, 稍后重试)" % status,
-            "http_status": status,
-        }
+        return _error(-1, "HTTP %s 空响应(可能被限流, 稍后重试)" % status, status)
     try:
         data = json.loads(raw)
     except ValueError:
-        return {
-            "code": -1,
-            "msg": "HTTP %s 非 JSON 响应: %s" % (status, raw[:200]),
-            "http_status": status,
-        }
+        return _error(-1, "HTTP %s 非 JSON 响应: %s" % (status, raw[:200]), status)
     if isinstance(data, dict):
         data.setdefault("http_status", status)
     return data
@@ -206,11 +198,18 @@ def reward_of(resp):
 def week_summary(info):
     cells = []
     for item in info.get("infos") or []:
-        top = item.get("top") or "?"
-        status = item.get("status")
-        mark = {2: "已领", 3: "可领", 4: "未解锁"}.get(status, STATUS_TEXT.get(status, "?"))
-        cells.append("%s:%s" % (top, mark))
+        mark = STATUS_TEXT.get(item.get("status"), "?")
+        cells.append("%s:%s" % (item.get("top") or "?", mark))
     return "  ".join(cells)
+
+
+def refetch_info(info, cookie, token):
+    """签到后再拉一次状态(满签奖励要在同一次请求里才解锁)。
+
+    拉取失败(网络抖动/限流)不能影响已完成的签到, 保留旧快照继续走。
+    """
+    fresh = get_activity_info(cookie, token)
+    return fresh if fresh.get("code") == 0 else info
 
 
 def main():
@@ -226,13 +225,14 @@ def main():
     cookie = build_cookie(cred, token)
 
     info = get_activity_info(cookie, token)
-    if info.get("code") != 0:
-        if info.get("code") == CODE_NET_ERROR:
-            sys.exit(
-                "[错误] 查询活动信息失败(网络异常): %s\n"
-                "与凭证无关, 稍后重跑即可。" % info.get("msg")
-            )
-        sys.exit("[错误] 查询活动失败: code=%s msg=%s" % (info.get("code"), info.get("msg")))
+    code = info.get("code")
+    if code == CODE_NET_ERROR:
+        sys.exit(
+            "[错误] 查询活动信息失败(网络异常): %s\n"
+            "与凭证无关, 稍后重跑即可。" % info.get("msg")
+        )
+    if code != CODE_OK:
+        sys.exit("[错误] 查询活动失败: code=%s msg=%s" % (code, info.get("msg")))
 
     today = find_item(info, "今日")
     if today is None:
@@ -261,80 +261,71 @@ def main():
             result["checkin_result"] = resp
             if resp.get("code") == 0:
                 got = reward_of(resp)
-                messages.append("签到成功, 获得 %s算力" % got if got else "签到成功")
+                messages.append(("签到成功, 获得 %s算力" % got) if got else "签到成功")
             else:
                 messages.append(
                     "签到返回 code=%s msg=%s" % (resp.get("code"), resp.get("msg"))
                 )
-            # 第 7 天(周日)日签会在同一次请求里解锁「满签奖励」。
-            # 必须重新拉状态, 否则下面读到的是签到前的旧快照, 满签奖励还是「未解锁」。
-            # 补拉失败(网络抖动/限流)不能影响已完成的签到, 保留签到前的快照继续走。
-            fresh = get_activity_info(cookie, token)
-            if fresh.get("code") == 0:
-                info = fresh
+            # 第 7 天(周日)日签会在同一次请求里解锁「满签奖励」,
+            # 必须重新拉状态, 否则下面读到的是签到前的旧快照(满签奖励还显示「未解锁」)。
+            info = refetch_info(info, cookie, token)
     elif today.get("status") == STATUS_CLAIMED:
         messages.append("今天已签到")
     else:
         messages.append("今天不可签到 (status=%s)" % today.get("status"))
 
     # ---------- 2) 满签奖励: 只有周日(第 7 天)签到完才试领一次 ----------
-    # 签到周期周一~周日, 满签奖励周日结算。非周日静默跳过: 不发请求、不打日志。
+    # 签到周期周一~周日, 满签奖励周日结算。非周日完全静默: 不发请求、不打日志。
     # 周日照常发一次 type=2, 并把服务端返回码全部接住。
     bonus = find_item(info, BONUS_TITLE)
-    if bonus is not None:
-        result["weekly_bonus_status"] = bonus.get("status")
+    result["weekly_bonus_status"] = bonus.get("status") if bonus else None
 
-    if now_cst().weekday() != BONUS_WEEKDAY:
-        pass  # 非周日: 静默跳过
-    elif args.dry_run:
-        if bonus is None:
-            messages.append("满签奖励: 接口未返回该条目, 活动可能已改版")
-        elif bonus.get("status") == STATUS_CLAIMED:
-            messages.append("满签奖励本期已领取")
-        elif bonus.get("status") == STATUS_AVAILABLE:
-            messages.append("满签奖励可领取 (dry-run, 未执行)")
+    if now_cst().weekday() == BONUS_WEEKDAY:
+        if args.dry_run:
+            if bonus is None:
+                messages.append("满签奖励: 接口未返回该条目, 活动可能已改版")
+            elif bonus.get("status") == STATUS_CLAIMED:
+                messages.append("满签奖励本期已领取")
+            elif bonus.get("status") == STATUS_AVAILABLE:
+                messages.append("满签奖励可领取 (dry-run, 未执行)")
+            else:
+                messages.append(
+                    "满签奖励未解锁 (status=%s, 当前 %s 天)"
+                    % (bonus.get("status"), info.get("checkin_days"))
+                )
         else:
-            messages.append(
-                "满签奖励未解锁 (status=%s, 当前 %s 天)"
-                % (bonus.get("status"), info.get("checkin_days"))
-            )
-    else:
-        resp = check_in(cookie, token, CHECKIN_TYPE_WEEKLY_BONUS)
-        result["weekly_bonus_result"] = resp
-        code = resp.get("code")
-        if code == CODE_OK:
-            got = reward_of(resp)
-            result["weekly_bonus_claimed"] = True
-            result["weekly_bonus_reward"] = got
-            messages.append("满签奖励已领取%s" % (" +%s算力" % got if got else ""))
-            refreshed = get_activity_info(cookie, token)  # 刷新最终总数
-            if refreshed.get("code") == 0:
-                info = refreshed
-        elif code in CODE_NOT_FULL_WEEK:
-            # 周日但本周没签满, 属于正常情况
-            result["weekly_bonus_reason"] = "not_full_week"
-            messages.append(
-                "满签奖励未到条件 (%s, 当前 %s 天)"
-                % (resp.get("msg"), info.get("checkin_days"))
-            )
-        elif code == CODE_ALREADY_CHECKED_IN:
-            result["weekly_bonus_reason"] = "already_checked_in"
-            messages.append("满签奖励: 今天已签到, 无需重复")
-        else:
-            # 含 -1(HTTP 403/空响应/限流) 等未知情况: 只记录, 不影响签到结果
-            result["weekly_bonus_reason"] = "error"
-            messages.append(
-                "满签奖励试领异常 code=%s msg=%s" % (code, resp.get("msg"))
-            )
+            resp = check_in(cookie, token, CHECKIN_TYPE_WEEKLY_BONUS)
+            result["weekly_bonus_result"] = resp
+            code = resp.get("code")
+            if code == CODE_OK:
+                got = reward_of(resp)
+                result["weekly_bonus_claimed"] = True
+                result["weekly_bonus_reward"] = got
+                messages.append("满签奖励已领取%s" % (" +%s算力" % got if got else ""))
+                info = refetch_info(info, cookie, token)  # 刷新最终总数
+            elif code in CODE_NOT_FULL_WEEK:
+                # 周日但本周没签满, 属于正常情况
+                result["weekly_bonus_reason"] = "not_full_week"
+                messages.append(
+                    "满签奖励未到条件 (%s, 当前 %s 天)"
+                    % (resp.get("msg"), info.get("checkin_days"))
+                )
+            elif code == CODE_ALREADY_CHECKED_IN:
+                result["weekly_bonus_reason"] = "already_checked_in"
+                messages.append("满签奖励: 今天已签到, 无需重复")
+            else:
+                # 含 -1(HTTP 403/空响应/限流) 等未知情况: 只记录, 不影响签到结果
+                result["weekly_bonus_reason"] = "error"
+                messages.append(
+                    "满签奖励试领异常 code=%s msg=%s" % (code, resp.get("msg"))
+                )
 
     # ---------- 3) 汇总最终状态 ----------
     # 补拉失败时 info 仍是签到前的快照, 这里只在不为空时覆盖, 避免把已有数值写成 null。
     days = info.get("checkin_days")
     points = info.get("total_reward_points")
-    if days is not None:
-        result["checkin_days"] = days
-    if points is not None:
-        result["total_reward_points"] = points
+    result["checkin_days"] = days if days is not None else result["checkin_days"]
+    result["total_reward_points"] = points if points is not None else result["total_reward_points"]
     result["message"] = " | ".join(messages) if messages else "无可执行动作"
 
     if args.as_json:

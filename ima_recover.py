@@ -38,7 +38,6 @@ import smtplib
 import socket
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import uuid as uuidlib
@@ -63,6 +62,8 @@ BASE_HEADERS = {
     "from_browser_ima": "1",
     "extension_version": "5.17.2",
 }
+# 登录前没有 token, 只能带设备 GUID 这一项 cookie
+DEVICE_COOKIE = "IMA-GUID=%s; PLATFORM=H5"
 
 HERE = Path(__file__).resolve().parent
 CRED_FILE = HERE / "credentials.json"
@@ -85,6 +86,13 @@ def http_post_json(url, body, headers, timeout=30):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def device_headers(guid):
+    """未登录场景的请求头(只带设备 GUID)。"""
+    headers = dict(BASE_HEADERS)
+    headers["x-ima-cookie"] = DEVICE_COOKIE % guid
+    return headers
+
+
 def gen_guid():
     """生成 16 位数字设备 GUID(与 ima 客户端格式一致; 全新机器无 credentials.json 时使用)"""
     import random
@@ -94,16 +102,13 @@ def gen_guid():
 
 def try_refresh(cred):
     """用旧 refresh_token 试刷新, 返回 (是否存活, 说明)"""
-    device_cookie = "IMA-GUID=%s; PLATFORM=H5" % cred.get("ima_guid", "")
     body = {
         "userId": cred.get("ima_uid", ""),
         "refreshToken": cred.get("refresh_token", ""),
         "tokenType": -1,
     }
-    headers = dict(BASE_HEADERS)
-    headers["x-ima-cookie"] = device_cookie
     try:
-        data = http_post_json(REFRESH_URL, body, headers)
+        data = http_post_json(REFRESH_URL, body, device_headers(cred.get("ima_guid", "")))
     except Exception as exc:
         return False, "网络错误: %s" % exc
     if data.get("code") == 0 and data.get("token"):
@@ -165,9 +170,7 @@ def login_exchange(code, guid):
         "authAppid": APPID,
         "clientInfo": {"guid": guid, "platform": 4, "qimei36": ""},
     }
-    headers = dict(BASE_HEADERS)
-    headers["x-ima-cookie"] = "IMA-GUID=%s; PLATFORM=H5" % guid
-    data = http_post_json(LOGIN_URL, body, headers)
+    data = http_post_json(LOGIN_URL, body, device_headers(guid))
     if data.get("code") != 0:
         raise RuntimeError("登录失败: code=%s msg=%s" % (data.get("code"), data.get("msg")))
 
@@ -247,7 +250,7 @@ def _image_subtype(data):
     return "png"
 
 
-def build_mail(to, png_path):
+def build_mail(to, png_path, from_addr=None):
     """组装带内嵌二维码的邮件: 正文里直接显示二维码, 打开邮件即可长按识别。"""
     with open(png_path, "rb") as fp:
         data = fp.read()
@@ -265,7 +268,7 @@ def build_mail(to, png_path):
     )
     msg = MIMEMultipart("related")
     msg["Subject"] = "ima 登录二维码 - 请用微信扫码恢复自动签到"
-    msg["From"] = os.environ.get("IMA_SMTP_USER", "")
+    msg["From"] = from_addr or os.environ.get("IMA_SMTP_USER", "")
     msg["To"] = to
     msg.attach(MIMEText(plain, "plain", "utf-8"))
     msg.attach(MIMEText(html, "html", "utf-8"))
@@ -278,9 +281,7 @@ def build_mail(to, png_path):
 
 def send_mail(to, png_path):
     host, port, user, password = _smtp_config()
-    msg = build_mail(to, png_path)
-    msg.replace_header("From", user)
-    _deliver(msg, host, port, user, password)
+    _deliver(build_mail(to, png_path, user), host, port, user, password)
     print("      二维码已发送至 %s（发件账号 %s @ %s）" % (to, user, host))
 
 
@@ -386,7 +387,7 @@ def main():
     if not new.get("refresh_token"):
         sys.exit("[错误] 登录响应中没有 refresh_token: %s" % json.dumps(new, ensure_ascii=False)[:200])
 
-    backup = CRED_FILE.with_suffix(".json.bak")
+    backup = CRED_FILE.with_name(CRED_FILE.name + ".bak")
     if CRED_FILE.exists():
         shutil.copy2(CRED_FILE, backup)
     new_cred = {
