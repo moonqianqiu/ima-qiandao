@@ -240,17 +240,46 @@ def _deliver(msg, host, port, user, password):
                 pass
 
 
+def _image_subtype(data):
+    """二维码接口实际返回 JPEG(即使存成 .png), 按魔术字节判断 MIME 子类型。"""
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    return "png"
+
+
+def build_mail(to, png_path):
+    """组装带内嵌二维码的邮件: 正文里直接显示二维码, 打开邮件即可长按识别。"""
+    with open(png_path, "rb") as fp:
+        data = fp.read()
+    plain = (
+        "请用微信扫描下面这张二维码并确认登录, 扫码后签到凭证会自动恢复。\n"
+        "二维码过期后脚本会自动补发新的。"
+    )
+    html = (
+        '<html><body>'
+        '<p>请用微信扫描下面这张二维码并确认登录，扫码后签到凭证会自动恢复。</p>'
+        '<p><img src="cid:ima_qr" alt="ima 登录二维码" '
+        'style="width:240px;height:240px"></p>'
+        '<p>手机上长按图片可直接"识别图中二维码"；二维码过期后脚本会自动补发新的。</p>'
+        '</body></html>'
+    )
+    msg = MIMEMultipart("related")
+    msg["Subject"] = "ima 登录二维码 - 请用微信扫码恢复自动签到"
+    msg["From"] = os.environ.get("IMA_SMTP_USER", "")
+    msg["To"] = to
+    msg.attach(MIMEText(plain, "plain", "utf-8"))
+    msg.attach(MIMEText(html, "html", "utf-8"))
+    img = MIMEImage(data, _subtype=_image_subtype(data))
+    img.add_header("Content-ID", "<ima_qr>")
+    img.add_header("Content-Disposition", "inline", filename="ima_login_qr.png")
+    msg.attach(img)
+    return msg
+
+
 def send_mail(to, png_path):
     host, port, user, password = _smtp_config()
-    msg = MIMEMultipart()
-    msg["Subject"] = "ima 登录二维码 - 请用微信扫码恢复自动签到"
-    msg["From"] = user
-    msg["To"] = to
-    msg.attach(MIMEText("请用微信扫描附件中的二维码并确认登录, 扫码后签到凭证会自动恢复。\n二维码过期后脚本会自动补发新的。", "plain", "utf-8"))
-    with open(png_path, "rb") as fp:
-        img = MIMEImage(fp.read())
-    img.add_header("Content-Disposition", "attachment", filename="ima_login_qr.png")
-    msg.attach(img)
+    msg = build_mail(to, png_path)
+    msg.replace_header("From", user)
     _deliver(msg, host, port, user, password)
     print("      二维码已发送至 %s（发件账号 %s @ %s）" % (to, user, host))
 

@@ -8,8 +8,9 @@ on:
     - cron: '35 22 * * *'
   workflow_dispatch:
 
+# 签到不再回写仓库（结果看 Actions 运行日志即可），因此只读权限足够
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ima-checkin
@@ -19,10 +20,6 @@ jobs:
   checkin:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      # 仅用于 git 提交时间戳等 shell 侧行为；
-      # 脚本内部的"今天/星期几"已用固定 UTC+8 判断，不依赖本变量。
-      TZ: Asia/Shanghai
     steps:
       - name: 检出仓库
         uses: actions/checkout@v4
@@ -73,22 +70,6 @@ jobs:
           fi
           echo "退出码: $code"
           exit $code
-
-      - name: 记录结果并提交
-        if: always()
-        run: |
-          line="$(head -n1 result.json 2>/dev/null || true)"
-          if [ -z "$line" ]; then
-            err="$(head -n1 checkin.err 2>/dev/null | tr -d '"' || true)"
-            line="{\"date\":\"$(date -u +%F)\",\"error\":\"${err:-run failed, see workflow log}\"}"
-          fi
-          echo "$line" >> history.jsonl
-          rm -f result.json
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add history.jsonl
-          git diff --cached --quiet || git commit -m "checkin $(date -u +%F)"
-          git push
 
       # 凭证只在扫码授权时变化，签到流程不写回，因此这里不保存缓存
       # （保存由 recover.yml 负责；在内容未变时重复保存只会产生无害但扰人的 warning）

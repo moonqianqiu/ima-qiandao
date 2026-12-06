@@ -43,7 +43,8 @@ jobs:
           fi
           MAIL_TO="${IMA_MAIL_TO:-$IMA_SMTP_USER}"
           echo "二维码收件人: $MAIL_TO（发件账号: $IMA_SMTP_USER）"
-          python ima_recover.py --to "$MAIL_TO" --timeout 720
+          # 单张二维码有效期 300 秒 × 最多补发 3 张 = 900 秒, 给足 3 轮完整机会
+          python ima_recover.py --to "$MAIL_TO" --timeout 900
 
       # 扫码成功才会写入新凭证，内容变化 -> 新缓存条目；若凭证本就有效(脚本直接退出)，缓存已存在，重复保存失败可忽略
       - name: 保存凭证缓存

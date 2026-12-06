@@ -56,6 +56,8 @@ BONUS_WEEKDAY = 6  # datetime.weekday(): 周一=0 ... 周日=6
 CODE_OK = 0
 CODE_NOT_FULL_WEEK = 1001
 CODE_ALREADY_CHECKED_IN = 1002
+# 本地伪码: 网络层失败(DNS/超时/断连)。与业务码区分, 便于给出"别重新扫码"的指引。
+CODE_NET_ERROR = -2
 
 CRED_FILE = Path(__file__).resolve().with_name("credentials.json")
 
@@ -83,6 +85,15 @@ def http_post_json(url, body, headers, timeout=20):
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         status = exc.code
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        # DNS 解析失败 / 连接超时 / 中途断连: 属于网络抖动, 不是凭证问题。
+        # 也必须转成可接住的结构, 否则一次抖动就是一整段 traceback。
+        reason = getattr(exc, "reason", exc)
+        return {
+            "code": CODE_NET_ERROR,
+            "msg": "网络请求失败: %s" % reason,
+            "http_status": None,
+        }
 
     # 服务端被连续拒绝后会返回 403 + 空 body, 这里统一转成可接住的结构,
     # 不再抛异常——否则一次"试领失败"就能把整个签到任务打断。
@@ -153,6 +164,12 @@ def refresh_access_token(cred):
     }
     data = http_post_json(REFRESH_URL, body, auth_headers(device_cookie))
     token = data.get("token")
+    if data.get("code") == CODE_NET_ERROR:
+        sys.exit(
+            "[错误] 刷新登录请求未送达: %s\n"
+            "这是网络异常, 凭证本身没有失效, 等网络恢复后重跑即可, 不要重新扫码。"
+            % data.get("msg")
+        )
     if data.get("code") != 0 or not token:
         sys.exit(
             "[错误] 刷新登录失败: code=%s msg=%s\n"
@@ -210,6 +227,11 @@ def main():
 
     info = get_activity_info(cookie, token)
     if info.get("code") != 0:
+        if info.get("code") == CODE_NET_ERROR:
+            sys.exit(
+                "[错误] 查询活动信息失败(网络异常): %s\n"
+                "与凭证无关, 稍后重跑即可。" % info.get("msg")
+            )
         sys.exit("[错误] 查询活动失败: code=%s msg=%s" % (info.get("code"), info.get("msg")))
 
     today = find_item(info, "今日")
@@ -246,7 +268,10 @@ def main():
                 )
             # 第 7 天(周日)日签会在同一次请求里解锁「满签奖励」。
             # 必须重新拉状态, 否则下面读到的是签到前的旧快照, 满签奖励还是「未解锁」。
-            info = get_activity_info(cookie, token)
+            # 补拉失败(网络抖动/限流)不能影响已完成的签到, 保留签到前的快照继续走。
+            fresh = get_activity_info(cookie, token)
+            if fresh.get("code") == 0:
+                info = fresh
     elif today.get("status") == STATUS_CLAIMED:
         messages.append("今天已签到")
     else:
@@ -282,7 +307,9 @@ def main():
             result["weekly_bonus_claimed"] = True
             result["weekly_bonus_reward"] = got
             messages.append("满签奖励已领取%s" % (" +%s算力" % got if got else ""))
-            info = get_activity_info(cookie, token)  # 刷新最终总数
+            refreshed = get_activity_info(cookie, token)  # 刷新最终总数
+            if refreshed.get("code") == 0:
+                info = refreshed
         elif code == CODE_NOT_FULL_WEEK:
             # 周日但本周没签满, 属于正常情况
             result["weekly_bonus_reason"] = "not_full_week"
@@ -301,8 +328,13 @@ def main():
             )
 
     # ---------- 3) 汇总最终状态 ----------
-    result["checkin_days"] = info.get("checkin_days")
-    result["total_reward_points"] = info.get("total_reward_points")
+    # 补拉失败时 info 仍是签到前的快照, 这里只在不为空时覆盖, 避免把已有数值写成 null。
+    days = info.get("checkin_days")
+    points = info.get("total_reward_points")
+    if days is not None:
+        result["checkin_days"] = days
+    if points is not None:
+        result["total_reward_points"] = points
     result["message"] = " | ".join(messages) if messages else "无可执行动作"
 
     if args.as_json:
