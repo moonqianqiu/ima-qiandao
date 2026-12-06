@@ -18,7 +18,7 @@ jobs:
       - name: 准备 Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.14'
 
       # 恢复旧凭证（可能不存在 -> 全新初始化模式，扫码后自动生成）
       - name: 恢复凭证缓存

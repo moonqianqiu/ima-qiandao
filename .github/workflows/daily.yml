@@ -27,7 +27,7 @@ jobs:
       - name: 准备 Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.14'
 
       # 凭证持久化在 Actions Cache 中：不属于 git 仓库、外部没有下载端点，
       # 仓库保持公开也不泄露（与 Rainyun-Qiandao 缓存 cookie 同款方案）
