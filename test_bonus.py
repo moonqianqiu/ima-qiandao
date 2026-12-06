@@ -4,7 +4,8 @@
 
 真实返回码(2026-10-19 实测):
     0    领取成功
-    1001 week not fully claimed, dayN unclaimed   未满签
+    1001 week not fully claimed, dayN unclaimed   未满签(缺口较多)
+    1004 week not fully claimed, dayN unclaimed   未满签(缺口较少, 2026-12-06 实测)
     1002 today already checked in                 今天已签过
     -1   HTTP 403 + 空 body(连续被拒后限流)       必须不抛异常
 """
@@ -79,6 +80,7 @@ def main():
     results = []
     succ = {"code": 0, "msg": "ok", "reward_received": 90, "reward_total": 440, "type": 2}
     not_full = {"code": 1001, "msg": "week not fully claimed, day2 unclaimed"}
+    not_full_1004 = {"code": 1004, "msg": "week not fully claimed, day1 unclaimed"}
     already = {"code": 1002, "msg": "today already checked in"}
     empty403 = {"code": -1, "msg": "HTTP 403 空响应(可能被限流, 稍后重试)", "http_status": 403}
 
@@ -104,6 +106,13 @@ def main():
         and r.get("weekly_bonus_reason") == "not_full_week" \
         and r["checkin_performed"] is True
     results.append(("周日未满签: 1001 被接住", ok, c, r.get("message")))
+
+    # 4b) 周日但没签满, 服务端改回 1004: 同样是未满签, 不能算异常
+    c, r = run_case(SUNDAY, not_full_1004)
+    ok = c["bonus"] == 1 and r["weekly_bonus_claimed"] is False \
+        and r.get("weekly_bonus_reason") == "not_full_week" \
+        and r["checkin_performed"] is True
+    results.append(("周日未满签: 1004 也按未满签处理", ok, c, r.get("message")))
 
     # 5) 周日撞 403 空响应: 必须不抛异常, 签到照常
     c, r = run_case(SUNDAY, empty403)

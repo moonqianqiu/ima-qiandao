@@ -48,13 +48,13 @@ BONUS_TITLE = "满签奖励"
 # 满签奖励在周日结算发放: 一周签到从周一开始, 第 7 天正好是周日
 BONUS_WEEKDAY = 6  # datetime.weekday(): 周一=0 ... 周日=6
 
-# 服务端业务码(实测 2026-10-19):
-#   1001 = week not fully claimed, dayN unclaimed  未满签
-#   1002 = today already checked in                今天已签过
+# 服务端业务码(实测 2026-10-19 / 2026-12-06):
+#   1001 / 1004 = week not fully claimed, dayN unclaimed  未满签(两个码同义, 服务端按缺口天数返回不同值)
+#   1002 = today already checked in                        今天已签过
 # 注意: 同一接口短时间内被拒多次后服务端直接回 HTTP 403 + 空 body,
 # 所以调用失败必须能接住, 不能让异常冒出去打断签到。
 CODE_OK = 0
-CODE_NOT_FULL_WEEK = 1001
+CODE_NOT_FULL_WEEK = (1001, 1004)
 CODE_ALREADY_CHECKED_IN = 1002
 # 本地伪码: 网络层失败(DNS/超时/断连)。与业务码区分, 便于给出"别重新扫码"的指引。
 CODE_NET_ERROR = -2
@@ -310,7 +310,7 @@ def main():
             refreshed = get_activity_info(cookie, token)  # 刷新最终总数
             if refreshed.get("code") == 0:
                 info = refreshed
-        elif code == CODE_NOT_FULL_WEEK:
+        elif code in CODE_NOT_FULL_WEEK:
             # 周日但本周没签满, 属于正常情况
             result["weekly_bonus_reason"] = "not_full_week"
             messages.append(
