@@ -13,8 +13,10 @@ import json
 import sys
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-sys.path.insert(0, ".")
+# 允许从任意目录运行: python test_bonus.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ima_checkin as m
 

@@ -1,38 +1,38 @@
-name: ima 每日签到
+name: ima 每日福利
 
 on:
   schedule:
     # 北京时间每天 06:35（UTC 22:35，即前一天 22 点）
-    # GitHub 定时任务有 1~4 小时平台延迟，06:35 触发可确保当天上午完成签到；
+    # GitHub 定时任务有 1~4 小时平台延迟，06:35 触发可确保当天上午完成；
     # 定时任务时区固定 UTC，不能写北京时间，必须换算成 UTC 22:35。
     - cron: '35 22 * * *'
   workflow_dispatch:
 
-# 签到不再回写仓库（结果看 Actions 运行日志即可），因此只读权限足够
+# 执行结果不回写仓库（看 Actions 运行日志即可），因此只读权限足够
 permissions:
   contents: read
 
 concurrency:
-  group: ima-checkin
+  group: ima-daily
   cancel-in-progress: false
 
 jobs:
-  checkin:
+  daily:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: 检出仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 准备 Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       # 凭证持久化在 Actions Cache 中：不属于 git 仓库、外部没有下载端点，
       # 仓库保持公开也不泄露（与 Rainyun-Qiandao 缓存 cookie 同款方案）
       - name: 恢复凭证缓存
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: credentials.json
           key: ima-cred-${{ github.run_id }}
@@ -51,18 +51,18 @@ jobs:
       - name: 检查凭证
         run: |
           if [ ! -f credentials.json ]; then
-            echo "::error::还没有凭证，请先运行「ima 凭证恢复（扫码）」工作流完成授权"
+            echo "::error::还没有凭证，请先运行「ima 授权维护」工作流完成授权"
             exit 1
           fi
 
-      - name: 执行签到
+      - name: 执行任务
         id: run
         continue-on-error: true
         run: |
           set +e
           python ima_checkin.py --json > result.json 2> checkin.err
           code=$?
-          echo "===== 签到结果（stdout） ====="
+          echo "===== 执行结果（stdout） ====="
           cat result.json 2>/dev/null || true
           if [ -s checkin.err ]; then
             echo "===== 错误输出（stderr） ====="
@@ -71,29 +71,29 @@ jobs:
           echo "退出码: $code"
           exit $code
 
-      # 凭证只在扫码授权时变化，签到流程不写回，因此这里不保存缓存
-      # （保存由 recover.yml 负责；在内容未变时重复保存只会产生无害但扰人的 warning）
+      # 凭证只在扫码授权时变化，日常执行不写回，因此这里不保存缓存
+      # （保存由 auth.yml 负责；在内容未变时重复保存只会产生无害但扰人的 warning）
 
       - name: 输出失败原因与恢复指引
         if: steps.run.outcome == 'failure'
         run: |
           ERR="$(head -n6 checkin.err 2>/dev/null | tr -d '\r' || true)"
-          echo "::error::签到失败，具体原因与修复步骤见本次运行的摘要（页面顶部）"
+          echo "::error::执行失败，具体原因与修复步骤见本次运行的摘要（页面顶部）"
           {
-            echo "## ❌ ima 签到失败"
+            echo "## ❌ ima 每日福利执行失败"
             echo ""
             echo "**错误信息**"
             echo ""
             echo '```'
-            echo "${ERR:-未捕获到错误输出，请翻看「执行签到」步骤的日志}"
+            echo "${ERR:-未捕获到错误输出，请翻看「执行任务」步骤的日志}"
             echo '```'
             echo ""
             echo "**修复方式**"
             echo ""
             echo "1. 若错误里出现「刷新登录失败 / 登录过期 / 600001」——凭证（refresh token）已失效："
-            echo "   打开 Actions → 左侧选「ima 凭证恢复（扫码）」→ Run workflow，"
+            echo "   打开 Actions → 左侧选「ima 授权维护」→ Run workflow，"
             echo "   邮箱收到二维码后用微信扫一下并确认，凭证会自动更新，无需其他操作。"
-            echo "2. 若提示「找不到 credentials.json」——先运行一次凭证恢复工作流完成授权。"
+            echo "2. 若提示「找不到 credentials.json」——先运行一次授权维护工作流完成授权。"
             echo "3. 若是网络或接口临时异常——稍后重跑即可；连续多次失败请查看上方完整日志。"
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1

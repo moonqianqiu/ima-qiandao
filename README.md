@@ -33,7 +33,7 @@ ima（ima.copilot）「每日登录福利」自动领取：GitHub Actions 每天
 
 ### 第 2 步：扫码授权
 
-Actions → 「ima 凭证恢复（扫码）」→ Run workflow：
+Actions → 「ima 授权维护」→ Run workflow：
 
 1. 工作流生成微信登录二维码，发送到你的邮箱
 2. 手机打开邮件，长按二维码图片用微信识别（或保存图片后用微信「扫一扫 → 相册」选取）
@@ -44,7 +44,7 @@ Actions → 「ima 凭证恢复（扫码）」→ Run workflow：
 
 ### 第 3 步：验证
 
-Actions → 「ima 每日签到」→ Run workflow，日志出现「签到成功」或「今天已签到」即部署完成。
+Actions → 「ima 每日福利」→ Run workflow，日志出现「签到成功」或「今天已签到」即部署完成。
 
 ### 部署完成后的行为
 
@@ -76,12 +76,12 @@ python ima_recover.py --test-mail --to you@example.com
 
 | 文件 | 说明 |
 |---|---|
-| `.github/workflows/checkin.yml` | 每日签到工作流 |
-| `.github/workflows/recover.yml` | 扫码授权 / 凭证恢复工作流 |
+| `.github/workflows/daily.yml` | 每日执行工作流 |
+| `.github/workflows/auth.yml` | 扫码授权 / 凭证恢复工作流 |
 | `ima_checkin.py` | 签到脚本（纯标准库） |
 | `ima_recover.py` | 扫码授权脚本（被 recover 工作流调用，也可本地运行） |
 | `extract_credentials.py` | 从 ima 客户端提取凭证（备选，Windows 专用） |
-| `_test_bonus.py` | 满签奖励回归测试（mock 网络层，纯本地运行） |
+| `test_bonus.py` | 满签奖励回归测试（mock 网络层，纯本地运行） |
 
 ## 常见问题
 
@@ -95,11 +95,11 @@ ima 的 access token 只有 2 小时寿命，长期凭证（refresh token）又�
 
 **凭证失效后怎么办？**
 
-凭证有效期由服务端控制。失效后「ima 每日签到」会失败并收到邮件提醒——重新执行部署方法的**第 2 步**（同一条工作流）即可，无需其他操作。
+凭证有效期由服务端控制。失效后「ima 每日福利」会失败并收到邮件提醒——重新执行部署方法的**第 2 步**（同一条工作流）即可，无需其他操作。
 
 **签到结果在哪看？仓库长期没有提交会不会被停用？**
 
-在 Actions →「ima 每日签到」的运行记录里看，每次运行都会打印一行 JSON（含奖励、周进度、累计算力）。本项目不再回写 `history.jsonl`，仓库不会产生自动提交；公开仓库连续 60 天无活动时 GitHub 可能自动停用定时任务，届时到 Actions 页面重新启用（或手动 Run 一次）即可。
+在 Actions →「ima 每日福利」的运行记录里看，每次运行都会打印一行 JSON（含奖励、周进度、累计算力）。本项目不再回写 `history.jsonl`，仓库不会产生自动提交；公开仓库连续 60 天无活动时 GitHub 可能自动停用定时任务，届时到 Actions 页面重新启用（或手动 Run 一次）即可。
 
 **SMTP 配错了会怎样？**
 

@@ -1,28 +1,28 @@
-name: ima 凭证恢复（扫码）
+name: ima 授权维护
 
 on:
   workflow_dispatch:
 
 concurrency:
-  group: ima-recover
+  group: ima-auth
   cancel-in-progress: false
 
 jobs:
-  recover:
+  auth:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: 检出仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 准备 Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       # 恢复旧凭证（可能不存在 -> 全新初始化模式，扫码后自动生成）
       - name: 恢复凭证缓存
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: credentials.json
           key: ima-cred-${{ github.run_id }}
@@ -49,11 +49,11 @@ jobs:
       # 扫码成功才会写入新凭证，内容变化 -> 新缓存条目；若凭证本就有效(脚本直接退出)，缓存已存在，重复保存失败可忽略
       - name: 保存凭证缓存
         if: always() && hashFiles('credentials.json') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: credentials.json
           key: ima-cred-${{ hashFiles('credentials.json') }}
         continue-on-error: true
 
-      - name: 验证签到状态
+      - name: 验证凭证状态
         run: python ima_checkin.py --dry-run
