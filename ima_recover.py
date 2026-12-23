@@ -100,8 +100,20 @@ def gen_guid():
     return str(random.randint(10**15, 10**16 - 1))
 
 
+# try_refresh 的三种结果: 网络异常不能当成"凭证失效", 否则会误导用户白白重扫一次码
+REFRESH_OK = "ok"
+REFRESH_INVALID = "invalid"
+REFRESH_NET_ERROR = "net_error"
+
+
 def try_refresh(cred):
-    """用旧 refresh_token 试刷新, 返回 (是否存活, 说明)"""
+    """用旧 refresh_token 试刷新, 返回 (状态, 说明)
+
+    状态:
+      REFRESH_OK        凭证有效
+      REFRESH_INVALID   服务端明确判定失效(需要重新扫码)
+      REFRESH_NET_ERROR 请求没送达/响应异常, 无法判定凭证是否失效(不要重新扫码)
+    """
     body = {
         "userId": cred.get("ima_uid", ""),
         "refreshToken": cred.get("refresh_token", ""),
@@ -110,10 +122,12 @@ def try_refresh(cred):
     try:
         data = http_post_json(REFRESH_URL, body, device_headers(cred.get("ima_guid", "")))
     except Exception as exc:
-        return False, "网络错误: %s" % exc
+        return REFRESH_NET_ERROR, "网络错误: %s" % exc
+    if not isinstance(data, dict):
+        return REFRESH_NET_ERROR, "响应不是 JSON 对象: %r" % (data,)
     if data.get("code") == 0 and data.get("token"):
-        return True, "refresh 成功, 凭证仍然有效"
-    return False, "code=%s msg=%s" % (data.get("code"), data.get("msg"))
+        return REFRESH_OK, "refresh 成功, 凭证仍然有效"
+    return REFRESH_INVALID, "code=%s msg=%s" % (data.get("code"), data.get("msg"))
 
 
 def gen_qr():
@@ -336,10 +350,16 @@ def main():
 
     if has_old and not args.force:
         print("[1/4] 检查旧凭证...")
-        alive, why = try_refresh(cred)
-        if alive:
+        state, why = try_refresh(cred)
+        if state == REFRESH_OK:
             print("      %s —— 无需恢复, 直接退出。" % why)
             return 0
+        if state == REFRESH_NET_ERROR:
+            # 网络异常时无法判定凭证是否失效: 不生成二维码、不要求扫码, 等网络恢复重跑即可
+            sys.exit(
+                "[错误] 检查旧凭证时网络异常: %s\n"
+                "无法确认凭证是否失效, 本次不生成二维码; 请等网络恢复后重跑, 不要重新扫码。" % why
+            )
         print("      旧凭证已失效 (%s), 进入恢复流程。" % why)
     else:
         reason = "--force" if args.force else "无旧凭证"
@@ -387,7 +407,9 @@ def main():
     except Exception as exc:
         sys.exit("[错误] %s" % exc)
     if not new.get("refresh_token"):
-        sys.exit("[错误] 登录响应中没有 refresh_token: %s" % json.dumps(new, ensure_ascii=False)[:200])
+        # 只打印返回了哪些字段, 不把 token / refresh_token / uid 打进日志
+        fields = [k for k, v in new.items() if v]
+        sys.exit("[错误] 登录响应中没有 refresh_token (已返回字段: %s)" % ", ".join(fields))
 
     backup = CRED_FILE.with_name(CRED_FILE.name + ".bak")
     if CRED_FILE.exists():
@@ -403,8 +425,8 @@ def main():
         json.dump(new_cred, fp, ensure_ascii=False, indent=2)
     print("      新凭证已写入 %s (旧文件备份为 %s)" % (CRED_FILE.name, backup.name))
 
-    alive, why = try_refresh(new_cred)
-    if alive:
+    state, why = try_refresh(new_cred)
+    if state == REFRESH_OK:
         print("      新凭证验证通过。")
     else:
         print("      [警告] 新凭证验证未通过: %s" % why)

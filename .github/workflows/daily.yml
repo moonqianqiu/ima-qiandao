@@ -2,10 +2,12 @@ name: ima 每日福利
 
 on:
   schedule:
-    # 北京时间每天 06:35（UTC 22:35，即前一天 22 点）
-    # GitHub 定时任务有 1~4 小时平台延迟，06:35 触发可确保当天上午完成；
-    # 定时任务时区固定 UTC，不能写北京时间，必须换算成 UTC 22:35。
-    - cron: '35 22 * * *'
+    # 北京时间每天 01:05（UTC 17:05，即前一天 17 点）
+    # GitHub 定时任务时区固定 UTC，不能写北京时间，必须换算成 UTC 17:05。
+    # 平台延迟实测 2.8~17.6 小时：2026-12-15 那次延迟约 17.6 小时跑到次日 00:12，
+    # 跨过北京日期边界导致当天漏签（当周因此没能满签）。01:05 触发后距当天结束还有
+    # 近 23 小时余量；且服务端在 00:12 前已完成日切（2026-12-16 00:12 实测签到成功）。
+    - cron: '5 17 * * *'
   workflow_dispatch:
 
 # 执行结果不回写仓库（看 Actions 运行日志即可），因此只读权限足够
@@ -29,6 +31,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: 运行本地回归测试
+        run: |
+          python test_bonus.py
+          python test_checkin.py
+
       # 凭证持久化在 Actions Cache 中：不属于 git 仓库、外部没有下载端点，
       # 仓库保持公开也不泄露（与 Rainyun-Qiandao 缓存 cookie 同款方案）
       - name: 恢复凭证缓存
@@ -45,13 +52,18 @@ jobs:
         run: |
           if [ ! -f credentials.json ] && [ -n "$IMA_CREDENTIALS" ]; then
             printf '%s' "$IMA_CREDENTIALS" > credentials.json
-            echo "已从 IMA_CREDENTIALS Secret 迁移凭证，后续将持久化在 Actions 缓存中"
+            echo "已从 IMA_CREDENTIALS Secret 写入 credentials.json（仅本次运行有效，本工作流不保存缓存；如需长期使用请改跑「ima 授权维护」工作流）"
           fi
 
       - name: 检查凭证
         run: |
           if [ ! -f credentials.json ]; then
             echo "::error::还没有凭证，请先运行「ima 授权维护」工作流完成授权"
+            {
+              echo "## ❌ 还没有凭证，无法签到"
+              echo ""
+              echo "未找到 credentials.json。打开 Actions →「ima 授权维护」→ Run workflow 完成扫码授权，再重跑本工作流即可。"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 

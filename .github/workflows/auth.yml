@@ -3,6 +3,9 @@ name: ima 授权维护
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ima-auth
   cancel-in-progress: false

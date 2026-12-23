@@ -42,7 +42,7 @@ def info(status=3, days=4, points=200):
 
 
 def run_main(argv, infos, checkins):
-    """把网络层换成按调用顺序吐固定响应, 返回解析后的 JSON 结果。"""
+    """把网络层换成按调用顺序吐固定响应, 返回 (stdout 文本, main 返回码)。"""
     seq = {"i": 0, "c": 0}
 
     def fake_info(cookie, token):
@@ -64,8 +64,8 @@ def run_main(argv, infos, checkins):
     sys.argv = ["x", "--json"] + argv
     buf = io.StringIO()
     with redirect_stdout(buf):
-        m.main()
-    return buf.getvalue()
+        code = m.main()
+    return buf.getvalue(), code
 
 
 class HttpJsonTest(unittest.TestCase):
@@ -89,28 +89,101 @@ class HttpJsonTest(unittest.TestCase):
         data = self._post('{"code":0,"token":"T"}')
         self.assertEqual((data["code"], data["token"], data["http_status"]), (0, "T", 200))
 
+    def test_incomplete_read_is_caught(self):
+        # http.client.IncompleteRead/BadStatusLine 不是 OSError 子类, 也必须转成可接住的网络失败
+        import http.client
+        import urllib.request
+        orig = urllib.request.urlopen
+
+        def boom(*a, **k):
+            raise http.client.IncompleteRead(b"")
+
+        urllib.request.urlopen = boom
+        try:
+            data = m.http_post_json("http://x", {}, {})
+        finally:
+            urllib.request.urlopen = orig
+        self.assertEqual(data["code"], m.CODE_NET_ERROR)
+        self.assertIn("网络请求失败", data["msg"])
+
 
 class TodayStatusTest(unittest.TestCase):
     def test_after_success_reports_claimed(self):
-        result = json.loads(run_main([], [info(3), info(2)],
-                                       [{"code": 0, "reward_received": 50}]))
+        out, code = run_main([], [info(3), info(2)],
+                             [{"code": 0, "reward_received": 50}])
+        result = json.loads(out)
         self.assertEqual(result["today_status_before"], 3)
         self.assertEqual(result["today_status"], 2)
+        self.assertEqual(code, 0)
 
     def test_checkin_failure_keeps_before(self):
-        result = json.loads(run_main([], [info(3)], [{"code": 500, "msg": "boom"}]))
+        out, code = run_main([], [info(3)], [{"code": 500, "msg": "boom"}])
+        result = json.loads(out)
         self.assertEqual(result["today_status"], 3)
+        # 签到本身失败必须非 0 退出, 否则工作流绿勾、断签无人知晓
+        self.assertEqual(code, 1)
+
+    def test_checkin_network_error_exits_nonzero(self):
+        out, code = run_main([], [info(3)], [{"code": -2, "msg": "网络请求失败: timed out"}])
+        self.assertEqual(code, 1)
+        self.assertIn("网络请求失败", json.loads(out)["message"])
+
+    def test_already_checked_in_is_not_failure(self):
+        # 竞态下服务端返回 1002(今天已签过) 视作目标已达成, 不算失败
+        out, code = run_main([], [info(3), info(2)], [{"code": 1002, "msg": "today already checked in"}])
+        self.assertEqual(code, 0)
+
+    def test_dry_run_does_not_sign_or_fail(self):
+        out, code = run_main(["--dry-run"], [info(3)], [{"code": 500, "msg": "boom"}])
+        self.assertEqual(code, 0)
+        self.assertFalse(json.loads(out)["checkin_performed"])
 
     def test_refetch_failure_still_reports_claimed(self):
         # 签到成功但补拉状态失败: 不能因为快照旧就说"还能领"
-        result = json.loads(run_main([], [info(3), {"code": -1, "msg": "HTTP 403"}],
-                                       [{"code": 0, "reward_received": 50}]))
-        self.assertEqual(result["today_status"], 2)
+        out, code = run_main([], [info(3), {"code": -1, "msg": "HTTP 403"}],
+                             [{"code": 0, "reward_received": 50}])
+        self.assertEqual(json.loads(out)["today_status"], 2)
+        self.assertEqual(code, 0)
 
     def test_zero_reward_shows_number(self):
-        result = json.loads(run_main([], [info(3), info(2)],
-                                       [{"code": 0, "reward_received": 0}]))
-        self.assertIn("获得 0算力", result["message"])
+        out, _ = run_main([], [info(3), info(2)],
+                          [{"code": 0, "reward_received": 0}])
+        self.assertIn("获得 0算力", json.loads(out)["message"])
+
+
+class RecoverRefreshTest(unittest.TestCase):
+    """try_refresh 三态: 网络异常不能当成凭证失效(否则会误导重新扫码)。"""
+
+    CRED = {"ima_uid": "u", "ima_guid": "g", "refresh_token": "r"}
+
+    def _probe(self, fake):
+        import ima_recover as r
+        orig = r.http_post_json
+        r.http_post_json = fake
+        try:
+            return r.try_refresh(self.CRED)
+        finally:
+            r.http_post_json = orig
+
+    def test_ok(self):
+        state, _ = self._probe(lambda *a, **k: {"code": 0, "token": "T"})
+        self.assertEqual(state, "ok")
+
+    def test_invalid(self):
+        state, why = self._probe(lambda *a, **k: {"code": 600001, "msg": "expired"})
+        self.assertEqual(state, "invalid")
+        self.assertIn("600001", why)
+
+    def test_network_error_is_not_invalid(self):
+        def boom(*a, **k):
+            raise OSError("timed out")
+        state, why = self._probe(boom)
+        self.assertEqual(state, "net_error")
+        self.assertIn("timed out", why)
+
+    def test_non_object_response_is_net_error(self):
+        state, _ = self._probe(lambda *a, **k: ["unexpected"])
+        self.assertEqual(state, "net_error")
 
 
 class CookieDecodeTest(unittest.TestCase):

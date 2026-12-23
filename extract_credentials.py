@@ -46,8 +46,7 @@ def decode_cookie_value(plain):
     """解析 v10 明文。
 
     Chromium 130+ 会在明文头部附加 32 字节 SHA256(host_key) 前缀, 更早的版本没有。
-    凭证本身都是可见 ASCII, 前缀是随机二进制, 据此判断是否需要剥离; 判断不出来时
-    两种都试一遍, 取能干净解码 UTF-8 的那个。
+    凭证本身都是可见 ASCII, 前缀是随机二进制, 据此判断是否需要剥离。
     """
     has_prefix = len(plain) > 32 and _looks_binary(plain[:32])
     body = plain[32:] if has_prefix else plain
@@ -120,7 +119,7 @@ def read_cookies(db_path, aes_key):
             elif prefix == b"v20":
                 sys.exit(
                     "[错误] Cookie 使用了 v20(应用绑定)加密, 本脚本暂不支持。\n"
-                    "请反馈给助手更新提取方案。"
+                    "请提交 issue 反馈以更新提取方案。"
                 )
     finally:
         con.close()

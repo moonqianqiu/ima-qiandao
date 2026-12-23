@@ -11,6 +11,7 @@
 仅使用 Python 标准库, 任何 3.8+ 的 Python 都可运行。
 """
 import argparse
+import http.client
 import json
 import sys
 import urllib.error
@@ -90,9 +91,9 @@ def http_post_json(url, body, headers, timeout=20):
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         status = exc.code
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        # DNS 解析失败 / 连接超时 / 中途断连: 属于网络抖动, 不是凭证问题。
-        # 也必须转成可接住的结构, 否则一次抖动就是一整段 traceback。
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        # DNS 解析失败 / 连接超时 / 中途断连 / 响应被截断(BadStatusLine、IncompleteRead 不是 OSError 子类):
+        # 属于网络抖动, 不是凭证问题。也必须转成可接住的结构, 否则一次抖动就是一整段 traceback。
         return _error(CODE_NET_ERROR, "网络请求失败: %s" % getattr(exc, "reason", exc))
 
     # 服务端被连续拒绝后会返回 403 + 空 body, 这里统一转成可接住的结构,
@@ -307,6 +308,10 @@ def main():
                 result["weekly_bonus_reward"] = got
                 messages.append("满签奖励已领取%s" % (" +%s算力" % got if got is not None else ""))
                 info = refetch_info(info, cookie, token)  # 刷新最终总数
+                latest_bonus = find_item(info, BONUS_TITLE)
+                if latest_bonus is not None:
+                    # 领取成功后状态应从 3(可领) 变为 2(已领), 避免 JSON 里出现"可领但已领取"
+                    result["weekly_bonus_status"] = latest_bonus.get("status")
             elif code in CODE_NOT_FULL_WEEK:
                 # 周日但本周没签满, 属于正常情况
                 result["weekly_bonus_reason"] = "not_full_week"
@@ -341,17 +346,24 @@ def main():
 
     if args.as_json:
         print(json.dumps(result, ensure_ascii=False))
-        return
+    else:
+        print("[ima 每日签到] %s" % now)
+        print("本周进度: %s" % week_summary(info))
+        print(
+            "本周: 已签到 %s 天, 共 %s 算力"
+            % (info.get("checkin_days"), info.get("total_reward_points"))
+        )
+        for line in messages:
+            print(line)
 
-    print("[ima 每日签到] %s" % now)
-    print("本周进度: %s" % week_summary(info))
-    print(
-        "累计: 已签到 %s 天, 共 %s 算力"
-        % (info.get("checkin_days"), info.get("total_reward_points"))
-    )
-    for line in messages:
-        print(line)
+    # 签到本身失败(非 0 / 非"已签过")必须让进程非 0 退出, 工作流才会标红并邮件告警;
+    # 只写一行日志就正常结束的话, 断签会悄无声息。
+    if result["checkin_performed"]:
+        checkin_code = (result["checkin_result"] or {}).get("code")
+        if checkin_code not in (CODE_OK, CODE_ALREADY_CHECKED_IN):
+            return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

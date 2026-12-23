@@ -72,7 +72,9 @@ def run_case(fake_today, bonus_resp, argv_extra=None,
     sys.argv = ["x", "--json"] + (argv_extra or [])
     buf = io.StringIO()
     with redirect_stdout(buf):
-        m.main()
+        rc = m.main()
+    # 满签奖励的任何返回码都不应让整个签到任务失败(非 0 退出)
+    assert rc == 0, "main() returned %r, message=%s" % (rc, buf.getvalue())
     return calls, json.loads(buf.getvalue().strip().splitlines()[-1])
 
 
@@ -97,7 +99,8 @@ def main():
     # 3) 周日: 成功领到 90
     c, r = run_case(SUNDAY, succ, info_before=snap(7, 3, 350))
     ok = c["bonus"] == 1 and r["weekly_bonus_claimed"] is True \
-        and r.get("weekly_bonus_reward") == 90
+        and r.get("weekly_bonus_reward") == 90 \
+        and r.get("weekly_bonus_status") == 2
     results.append(("周日: 领取成功 +90算力", ok, c, r.get("message")))
 
     # 4) 周日但没签满: 1001 接住, 不影响签到
