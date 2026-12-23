@@ -10,9 +10,10 @@ on:
     - cron: '5 17 * * *'
   workflow_dispatch:
 
-# 执行结果不回写仓库（看 Actions 运行日志即可），因此只读权限足够
+# contents: write 仅用于「仓库保活」推空提交；其余步骤只读。
+# 用 runner 自带 python3（不再装 setup-python），并把所有 shell 步骤合并成一步，压缩运行时间。
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ima-daily
@@ -26,16 +27,6 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v7
 
-      - name: 准备 Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.14'
-
-      - name: 运行本地回归测试
-        run: |
-          python test_bonus.py
-          python test_checkin.py
-
       # 凭证持久化在 Actions Cache 中：不属于 git 仓库、外部没有下载端点，
       # 仓库保持公开也不泄露（与 Rainyun-Qiandao 缓存 cookie 同款方案）
       - name: 恢复凭证缓存
@@ -46,17 +37,43 @@ jobs:
           restore-keys: |
             ima-cred-
 
-      - name: 兜底：从旧版 IMA_CREDENTIALS Secret 迁移凭证（如有）
+      # 一个步骤按顺序做完：仓库保活 → 回归测试 → 凭证检查 → 签到 → 失败摘要，省去多步切换开销。
+      # 凭证只在扫码授权时变化，日常执行不写回缓存（保存由 auth.yml 负责）。
+      - name: 执行任务（保活 → 测试 → 签到）
         env:
           IMA_CREDENTIALS: ${{ secrets.IMA_CREDENTIALS }}
         run: |
+          set +e
+          python3 --version
+
+          # ---- 1) 仓库保活：距上次提交满 50 天推一个空提交 ----
+          # 公开仓库连续 60 天无提交活动会被 GitHub 停用 schedule；每天检查, 满 50 天就续期
+          # （漏跑一天次日也能补上, 始终早于 60 天红线）。
+          KEEPALIVE_FAILED=""
+          LAST="$(git log -1 --format=%ct)"
+          DAYS=$(( ($(date +%s) - LAST) / 86400 ))
+          if [ "$DAYS" -ge 50 ]; then
+            echo "距上次提交 ${DAYS} 天，推一个空提交保活"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            if ! git commit --allow-empty -q -m "chore: 保活空提交（距上次提交 ${DAYS} 天）" || ! git push; then
+              # 不阻断下面的签到；最后以非 0 退出让任务标红
+              echo "::error::保活空提交失败（若为 403，请把 Settings → Actions → General → Workflow permissions 设为 Read and write）"
+              KEEPALIVE_FAILED=1
+            fi
+          else
+            echo "距上次提交 ${DAYS} 天，未满 50 天，跳过保活"
+          fi
+
+          # ---- 2) 本地回归测试（纯本地, 不到 1 秒） ----
+          python3 test_bonus.py || exit 1
+          python3 test_checkin.py || exit 1
+
+          # ---- 3) 凭证：旧版 IMA_CREDENTIALS Secret 兜底 + 缺失检查 ----
           if [ ! -f credentials.json ] && [ -n "$IMA_CREDENTIALS" ]; then
             printf '%s' "$IMA_CREDENTIALS" > credentials.json
             echo "已从 IMA_CREDENTIALS Secret 写入 credentials.json（仅本次运行有效，本工作流不保存缓存；如需长期使用请改跑「ima 授权维护」工作流）"
           fi
-
-      - name: 检查凭证
-        run: |
           if [ ! -f credentials.json ]; then
             echo "::error::还没有凭证，请先运行「ima 授权维护」工作流完成授权"
             {
@@ -67,12 +84,8 @@ jobs:
             exit 1
           fi
 
-      - name: 执行任务
-        id: run
-        continue-on-error: true
-        run: |
-          set +e
-          python ima_checkin.py --json > result.json 2> checkin.err
+          # ---- 4) 签到 ----
+          python3 ima_checkin.py --json > result.json 2> checkin.err
           code=$?
           echo "===== 执行结果（stdout） ====="
           cat result.json 2>/dev/null || true
@@ -81,16 +94,14 @@ jobs:
             cat checkin.err
           fi
           echo "退出码: $code"
-          exit $code
+          if [ "$code" -eq 0 ]; then
+            [ -z "$KEEPALIVE_FAILED" ] && exit 0
+            exit 1
+          fi
 
-      # 凭证只在扫码授权时变化，日常执行不写回，因此这里不保存缓存
-      # （保存由 auth.yml 负责；在内容未变时重复保存只会产生无害但扰人的 warning）
-
-      - name: 输出失败原因与恢复指引
-        if: steps.run.outcome == 'failure'
-        run: |
+          # ---- 5) 失败摘要与恢复指引 ----
           ERR="$(head -n6 checkin.err 2>/dev/null | tr -d '\r' || true)"
-          if [ -z "$ERR" ] && [ -f result.json ]; then
+          if [ -z "$ERR" ] && [ -s result.json ]; then
             # 签到接口返回失败码时不会写 stderr, 从 JSON 的 message 取失败原因
             ERR="$(python3 -c 'import json; d=json.load(open("result.json")); print(d.get("message") or "")' 2>/dev/null || true)"
           fi
@@ -101,7 +112,7 @@ jobs:
             echo "**错误信息**"
             echo ""
             echo '```'
-            echo "${ERR:-未捕获到错误输出，请翻看「执行任务」步骤的日志}"
+            echo "${ERR:-未捕获到错误输出，请翻看上方「执行任务」步骤的日志}"
             echo '```'
             echo ""
             echo "**修复方式**"
