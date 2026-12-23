@@ -1,0 +1,40 @@
+name: 仓库保活
+
+on:
+  schedule:
+    # 每周一 03:17 UTC（北京时间 11:17）检查一次。
+    # 公开仓库连续 60 天没有提交活动，GitHub 会自动停用所有 schedule 工作流；
+    # 这里距上次提交满 50 天就推一个空提交续期（实际间隔 50~56 天，始终早于 60 天红线）。
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+# 需要 push 空提交；若仓库把 Workflow permissions 设成了只读，本工作流会 403 失败并告警
+permissions:
+  contents: write
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v7
+
+      - name: 距上次提交满 50 天则推一个空提交
+        run: |
+          LAST="$(git log -1 --format=%ct)"
+          NOW="$(date +%s)"
+          DAYS=$(( (NOW - LAST) / 86400 ))
+          echo "上次提交: $(date -u -d @"$LAST" '+%F %T UTC')，距今 ${DAYS} 天"
+          if [ "$DAYS" -lt 50 ]; then
+            echo "未满 50 天，跳过"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --allow-empty -m "chore: 保活空提交（距上次提交 ${DAYS} 天）"
+          git push

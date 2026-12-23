@@ -78,6 +78,7 @@ python ima_recover.py --test-mail --to you@example.com
 |---|---|
 | `.github/workflows/daily.yml` | 每日执行工作流 |
 | `.github/workflows/auth.yml` | 扫码授权 / 凭证恢复工作流 |
+| `.github/workflows/keepalive.yml` | 仓库保活：距上次提交满 50 天自动推空提交，防止 60 天无活动被停用 schedule |
 | `ima_checkin.py` | 签到脚本（纯标准库） |
 | `ima_recover.py` | 扫码授权脚本（被 recover 工作流调用，也可本地运行） |
 | `extract_credentials.py` | 从 ima 客户端提取凭证（备选，Windows 专用） |
@@ -100,7 +101,7 @@ ima 的 access token 只有 2 小时寿命，长期凭证（refresh token）又�
 
 **签到结果在哪看？仓库长期没有提交会不会被停用？**
 
-在 Actions →「ima 每日福利」的运行记录里看，每次运行都会打印一行 JSON（含奖励、本周进度与本周算力）。本项目不再回写 `history.jsonl`，仓库不会产生自动提交；公开仓库连续 60 天无活动时 GitHub 可能自动停用定时任务，届时到 Actions 页面重新启用（或手动 Run 一次）即可。
+在 Actions →「ima 每日福利」的运行记录里看，每次运行都会打印一行 JSON（含奖励、本周进度与本周算力）。本项目不再回写 `history.jsonl`，日常运行不会产生提交；另有一个「仓库保活」工作流每周一检查一次，距上次提交满 50 天就自动推一个空提交续期——公开仓库连续 60 天没有提交活动会被 GitHub 停用 schedule，这样能一直保住定时任务（需要仓库允许 Actions 写入：Settings → Actions → General → Workflow permissions 选 Read and write，否则保活任务会 403 失败并告警）。
 
 **SMTP 配错了会怎样？**
 
