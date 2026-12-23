@@ -36,6 +36,7 @@ import re
 import shutil
 import smtplib
 import socket
+import ssl
 import sys
 import time
 import urllib.parse
@@ -222,13 +223,16 @@ def _smtp_config():
 
 def _deliver(msg, host, port, user, password):
     """连接、认证并投递。所有失败都转成带诊断的 MailError。"""
+    # 必须显式传入校验证书的 context: smtplib 默认用不校验证书的 context,
+    # 465 和 587 都会被中间人拿走 SMTP 授权码
+    tls_context = ssl.create_default_context()
     smtp = None
     try:
         if port == 465:
-            smtp = smtplib.SMTP_SSL(host, port, timeout=20)
+            smtp = smtplib.SMTP_SSL(host, port, timeout=20, context=tls_context)
         else:
             smtp = smtplib.SMTP(host, port, timeout=20)
-            smtp.starttls()
+            smtp.starttls(context=tls_context)
         smtp.login(user, password)
         smtp.sendmail(user, [msg["To"]], msg.as_string())
     except smtplib.SMTPAuthenticationError as exc:
@@ -428,6 +432,8 @@ def main():
     state, why = try_refresh(new_cred)
     if state == REFRESH_OK:
         print("      新凭证验证通过。")
+    elif state == REFRESH_NET_ERROR:
+        print("      [警告] 新凭证已写入，但验证请求网络异常: %s（可稍后运行 ima_checkin.py --dry-run 复查）" % why)
     else:
         print("      [警告] 新凭证验证未通过: %s" % why)
 

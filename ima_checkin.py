@@ -57,6 +57,8 @@ BONUS_WEEKDAY = 6  # datetime.weekday(): 周一=0 ... 周日=6
 CODE_OK = 0
 CODE_NOT_FULL_WEEK = (1001, 1004)
 CODE_ALREADY_CHECKED_IN = 1002
+# 日签目标已达成: 本次签到成功, 或并发下服务端回"今天已签过"
+DAILY_DONE_CODES = (CODE_OK, CODE_ALREADY_CHECKED_IN)
 # 本地伪码: 网络层失败(DNS/超时/断连)。与业务码区分, 便于给出"别重新扫码"的指引。
 CODE_NET_ERROR = -2
 
@@ -264,12 +266,15 @@ def main():
             resp = check_in(cookie, token, CHECKIN_TYPE_DAILY)
             result["checkin_performed"] = True
             result["checkin_result"] = resp
-            if resp.get("code") == 0:
+            resp_code = resp.get("code")
+            if resp_code == CODE_OK:
                 got = reward_of(resp)
                 messages.append(("签到成功, 获得 %s算力" % got) if got is not None else "签到成功")
+            elif resp_code == CODE_ALREADY_CHECKED_IN:
+                messages.append("今天已签到")
             else:
                 messages.append(
-                    "签到返回 code=%s msg=%s" % (resp.get("code"), resp.get("msg"))
+                    "签到返回 code=%s msg=%s" % (resp_code, resp.get("msg"))
                 )
             # 第 7 天(周日)日签会在同一次请求里解锁「满签奖励」,
             # 必须重新拉状态, 否则下面读到的是签到前的旧快照(满签奖励还显示「未解锁」)。
@@ -301,8 +306,8 @@ def main():
         else:
             resp = check_in(cookie, token, CHECKIN_TYPE_WEEKLY_BONUS)
             result["weekly_bonus_result"] = resp
-            code = resp.get("code")
-            if code == CODE_OK:
+            bonus_code = resp.get("code")
+            if bonus_code == CODE_OK:
                 got = reward_of(resp)
                 result["weekly_bonus_claimed"] = True
                 result["weekly_bonus_reward"] = got
@@ -312,21 +317,21 @@ def main():
                 if latest_bonus is not None:
                     # 领取成功后状态应从 3(可领) 变为 2(已领), 避免 JSON 里出现"可领但已领取"
                     result["weekly_bonus_status"] = latest_bonus.get("status")
-            elif code in CODE_NOT_FULL_WEEK:
+            elif bonus_code in CODE_NOT_FULL_WEEK:
                 # 周日但本周没签满, 属于正常情况
                 result["weekly_bonus_reason"] = "not_full_week"
                 messages.append(
                     "满签奖励未到条件 (%s, 当前 %s 天)"
                     % (resp.get("msg"), info.get("checkin_days"))
                 )
-            elif code == CODE_ALREADY_CHECKED_IN:
+            elif bonus_code == CODE_ALREADY_CHECKED_IN:
                 result["weekly_bonus_reason"] = "already_checked_in"
                 messages.append("满签奖励: 今天已签到, 无需重复")
             else:
                 # 含 -1(HTTP 403/空响应/限流) 等未知情况: 只记录, 不影响签到结果
                 result["weekly_bonus_reason"] = "error"
                 messages.append(
-                    "满签奖励试领异常 code=%s msg=%s" % (code, resp.get("msg"))
+                    "满签奖励试领异常 code=%s msg=%s" % (bonus_code, resp.get("msg"))
                 )
 
     # ---------- 3) 汇总最终状态 ----------
@@ -336,10 +341,12 @@ def main():
     result["checkin_days"] = days if days is not None else result["checkin_days"]
     result["total_reward_points"] = points if points is not None else result["total_reward_points"]
 
-    # 今日状态取动作后的快照; 补拉失败但签到确实成功时按"已领取"记, 不写回签到前的旧值。
-    daily_ok = result["checkin_performed"] and (result["checkin_result"] or {}).get("code") == CODE_OK
+    # 今日状态取动作后的快照; 补拉失败但签到确实成功(含返回"已签过" 1002)时按"已领取"记, 不写回旧值。
+    daily_done = result["checkin_performed"] and (
+        (result["checkin_result"] or {}).get("code") in DAILY_DONE_CODES
+    )
     latest_today = find_item(info, "今日")
-    result["today_status"] = STATUS_CLAIMED if daily_ok else (
+    result["today_status"] = STATUS_CLAIMED if daily_done else (
         latest_today.get("status") if latest_today else result["today_status_before"]
     )
     result["message"] = " | ".join(messages) if messages else "无可执行动作"
@@ -356,12 +363,10 @@ def main():
         for line in messages:
             print(line)
 
-    # 签到本身失败(非 0 / 非"已签过")必须让进程非 0 退出, 工作流才会标红并邮件告警;
+    # 已尝试签到但未达成(非 0 / 非"已签过")必须非 0 退出, 工作流才会标红并邮件告警;
     # 只写一行日志就正常结束的话, 断签会悄无声息。
-    if result["checkin_performed"]:
-        checkin_code = (result["checkin_result"] or {}).get("code")
-        if checkin_code not in (CODE_OK, CODE_ALREADY_CHECKED_IN):
-            return 1
+    if result["checkin_performed"] and not daily_done:
+        return 1
     return 0
 
 

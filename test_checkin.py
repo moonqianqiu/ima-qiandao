@@ -132,6 +132,14 @@ class TodayStatusTest(unittest.TestCase):
         # 竞态下服务端返回 1002(今天已签过) 视作目标已达成, 不算失败
         out, code = run_main([], [info(3), info(2)], [{"code": 1002, "msg": "today already checked in"}])
         self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["message"], "今天已签到")
+
+    def test_already_checked_in_marks_claimed_even_if_refetch_fails(self):
+        # 1002 说明服务端已确认今天签过: 补拉状态失败也不能把 today_status 写回"可领"
+        out, code = run_main([], [info(3), {"code": -1, "msg": "HTTP 403"}],
+                             [{"code": 1002, "msg": "today already checked in"}])
+        result = json.loads(out)
+        self.assertEqual((code, result["today_status"]), (0, 2))
 
     def test_dry_run_does_not_sign_or_fail(self):
         out, code = run_main(["--dry-run"], [info(3)], [{"code": 500, "msg": "boom"}])
@@ -184,6 +192,61 @@ class RecoverRefreshTest(unittest.TestCase):
     def test_non_object_response_is_net_error(self):
         state, _ = self._probe(lambda *a, **k: ["unexpected"])
         self.assertEqual(state, "net_error")
+
+
+class RecoverTlsTest(unittest.TestCase):
+    """SMTP 必须校验证书: smtplib 默认 context 不校验, 会被中间人拿走授权码。"""
+
+    class FakeMsg(dict):
+        def as_string(self):
+            return "x"
+
+    class FakeSMTP:
+        def __init__(self, log, kind):
+            self.log = log
+            self.kind = kind
+
+        def login(self, *a):
+            pass
+
+        def sendmail(self, *a):
+            pass
+
+        def starttls(self, context=None):
+            self.log.append((self.kind + "-starttls", context))
+
+        def quit(self):
+            pass
+
+    def _deliver_with(self, port):
+        import ssl
+        import ima_recover as r
+        log = []
+        orig_cls, orig_smtp = r.smtplib.SMTP_SSL, r.smtplib.SMTP
+
+        def fake_ssl(host, p, timeout=None, context=None):
+            log.append(("SMTP_SSL", context))
+            return self.FakeSMTP(log, "ssl")
+
+        def fake_plain(host, p, timeout=None):
+            return self.FakeSMTP(log, "plain")
+
+        r.smtplib.SMTP_SSL, r.smtplib.SMTP = fake_ssl, fake_plain
+        try:
+            r._deliver(self.FakeMsg(To="a@b.c"), "smtp.example.com", port, "u", "p")
+        finally:
+            r.smtplib.SMTP_SSL, r.smtplib.SMTP = orig_cls, orig_smtp
+        ctx = log[-1][1]
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+        return log
+
+    def test_ssl_465_verifies_certificate(self):
+        self.assertEqual(self._deliver_with(465)[-1][0], "SMTP_SSL")
+
+    def test_starttls_587_verifies_certificate(self):
+        self.assertEqual(self._deliver_with(587)[-1][0], "plain-starttls")
 
 
 class CookieDecodeTest(unittest.TestCase):
